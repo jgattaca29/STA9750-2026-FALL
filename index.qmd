@@ -30,10 +30,3 @@ games such as Final Fantasy.
 
 
 
-#6
-
-prop.table(table(NETFLIX_DATA$global_availability))* 100
-
-install.packages("weights") library(weights) #Next section
-
-#1

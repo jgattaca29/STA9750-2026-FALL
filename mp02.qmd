@@ -1,5 +1,542 @@
 ---
-title: "Mini-Project Placeholder"
+title: "Mini Project 02: Identifying Environmentally Responsible US Public Transit Systems"
+author: "Juan Gatica"
+format:
+  html:
+    code-fold: true
+    toc: true
+execute:
+  warning: false
+  message: false 
+    
 ---
+Dear Analysts of the Green Transit Alliance (GTA),
 
-This is a placeholder for STA9750 Mini-Project 2. Check back soon for more!
+It is my privilege to deliver to you the 2026 edition of the annual awards for the greenest public transit agencies in the United States. As is our tradition, we will award prizes to the small, medium, and large transit agencies that score the highest on the GTA Value Index (GTA VI). We will use a combination of emission estimates and local ridership data to ascertain the winners. 
+
+This year, I would like to work through our report together as to show the process via which we receive our results. We will be using RStudio as our platform, and begin by loading the respective packages that we expect to use throughout our analysis. 
+
+## Data Acquisition 
+
+We will begin by utilizing functions to download the datasets from the following agencies:
+
+The Energy Information Administration (EIA) 2025 State Electricity Profiles
+
+The National Transit Database (NTD) 2025 Energy Consumption Report
+
+The National Transit Database (NTD) 2025 Transit Service Provided
+
+#### Task 1a-c: Data Acquisition 
+
+We will begin by loading the packages that we will use throughout the generation of the report. Afterwards, we will proceed to download our datasets.
+
+```{r}
+library(tidyverse)
+library(stringr)
+library(httr2)
+library(rvest)
+library(scales)
+library(skimr)
+library(gt)
+
+#Download EIA 2025 report
+
+get_eia_sep <- function(state, abbr){
+    library(tidyverse)
+    library(stringr)
+    library(httr2)
+    library(rvest)
+    library(fs)
+  
+    state_formatted <- str_to_lower(state) |> str_replace_all("\\s", "")
+    
+    dir_name <- fs::path("data", "mp02")
+    file_name <- fs::path(dir_name, state_formatted)
+    
+    fs::dir_create(dir_name, recurse=TRUE)
+    
+    if(!fs::file_exists(file_name)){
+        BASE_URL <- "https://www.eia.gov"
+        RESPONSE <- request(BASE_URL) |> 
+          req_url_path("electricity", 
+                       "state", 
+                       state_formatted) |>
+          req_headers(
+            `User-Agent` = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:149.0) Gecko/20100101 Firefox/149.0"
+            ) |>   
+          req_retry(
+                max_tries = 4, 
+          ) |>
+          req_perform(file_name)
+    
+        resp_check_status(RESPONSE)
+    }
+    
+    TABLE <- read_html(file_name) |> 
+        html_element("table") |> 
+        html_table() |>
+        mutate(Item = str_to_lower(Item))
+    
+    if("U.S. rank" %in% colnames(TABLE)){
+        TABLE <- TABLE |> rename(Rank = `U.S. rank`)
+    }
+    
+    CO2_MWh <- TABLE |> 
+        filter(Item == "carbon dioxide (lbs/mwh)") |>
+        pull(Value) |> 
+        str_replace_all(",", "") |>
+        as.numeric()
+    
+    PRIMARY <- TABLE |> 
+        filter(Item == "primary energy source") |> 
+        pull(Rank)
+    
+    RATE <- TABLE |>
+        filter(Item == "average retail price (cents/kwh)") |>
+        pull(Value) |>
+        as.numeric()
+    
+    GENERATION_MWh <- TABLE |>
+        filter(Item == "net generation (megawatthours)") |>
+        pull(Value) |>
+        str_replace_all(",", "") |>
+        as.numeric()
+    
+    data.frame(CO2_MWh               = CO2_MWh, 
+               primary_source        = PRIMARY,
+               electricity_price_MWh = RATE * 10, # / 100 cents to dollars &
+               # * 1000 kWh to MWH 
+               generation_MWh        = GENERATION_MWh, 
+               state                 = state, 
+               abbreviation          = abbr
+    )
+}
+
+EIA_SEP_REPORT <- map2(state.name, state.abb, get_eia_sep) |> list_rbind()
+
+#Download 2025 Annual Database Energy Consumption Report
+
+load_ntd_energy <- function(){
+  library(readxl)
+  library(httr2)
+  library(tidyverse)
+  library(fs)
+  
+  # Create 'data/mp02' directory if not already present
+  DATA_DIR <- fs::path("data", "mp02")
+  fs::dir_create(DATA_DIR, recurse=TRUE)
+
+  NTD_ENERGY_FILE <- fs::path(DATA_DIR, "2025_ntd_energy.xlsx")
+
+  if(!fs::file_exists(NTD_ENERGY_FILE)){
+    library(httr2)
+  
+    request("https://www.transit.dot.gov/") |>
+      req_url_path("sites",
+                   "fta.dot.gov",
+                   "files",
+                   "2026-09",
+                   "2025 Energy Consumption_260806.xlsx") |> 
+      req_headers(
+        `User-Agent` = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:149.0) Gecko/20100101 Firefox/149.0") |> 
+      req_perform(NTD_ENERGY_FILE)
+  }
+  
+  if(file.info(NTD_ENERGY_FILE)$size < 1e4){
+        cat("I was unable to download the NTD Energy File. Please try again.\n")
+        stop("Download failed. Please delete the corrupted file by running `unlink('data/mp02/2025_ntd_energy.xlsx')` and try again.")
+    }
+
+  to_numeric_fill_0 <- function(x){
+    x <- if_else(x == "-", NA, x)
+    replace_na(as.numeric(x), 0)
+  }
+
+  read_excel(NTD_ENERGY_FILE) |> 
+    select(-c(`Reporter Type`, 
+              `Reporting Module`, 
+              `Gallons of Other Fuel`, 
+              `Other Fuel Description`)) |>
+    mutate(across(-c(`Agency Name`, 
+                     `Mode`,
+                     `TOS`), 
+                  to_numeric_fill_0)) |>
+    group_by(`NTD ID`, `Mode`, `Agency Name`) |>
+    summarize(across(where(is.numeric), sum), 
+              .groups = "keep") |>
+    mutate(ENERGY = sum(c_across(c(where(is.numeric))))) |>
+    filter(ENERGY > 0) |>
+    select(-ENERGY) |>
+    ungroup()
+}
+
+NTD_ENERGY <- load_ntd_energy()
+
+#Download the National Transit Database (NTD) 2025 Service Provided Report  
+
+load_ntd_service <- function(){
+  library(httr2)
+  library(tidyverse)
+  library(fs)
+  
+  # Create 'data/mp02' directory if not already present
+  DATA_DIR <- fs::path("data", "mp02")
+  fs::dir_create(DATA_DIR, recurse=TRUE)
+
+  NTD_SERVICE_FILE <- fs::path(DATA_DIR, "2025_ntd_service.csv")
+
+  if(!fs::file_exists(NTD_SERVICE_FILE)){
+    library(httr2)
+  
+    request("https://data.transportation.gov/resource/4fir-qbim.csv") |>
+      req_url_query(`$query`=paste(
+        "SELECT  `_5_digit_ntd_id` AS `NTD_ID`", 
+        "`max_agency` AS `AGENCY`",
+        "`max_reporter_type` AS `reporter_type`",
+        "`max_organization_type` AS `organization_type`",
+        "`max_city` AS `city`",
+        "`max_state` AS `state`",
+        "`mode`",
+        "`type_of_service`",
+        "`max_primary_uza_code` as `uza_code`",
+        "`max_primary_uza_name` as `uza_name`",
+        "`max_primary_uza_area_sq_miles` as `uza_sq_miles`",
+        "`max_primary_uza_population` as `uza_population`",
+        "`max_service_area_sq_miles` as `service_area_sq_miles`",
+        "`max_service_area_population` as `service_area_population`",
+        "`questionable_record` as `flagged_likely_inaccurate`",
+        "`sum_unlinked_passenger_trips_upt` as `total_upt`",
+        "`sum_passenger_miles` WHERE caseless_one_of(`report_year`, '2025') limit 50000", 
+        sep=",")) |>
+      req_headers(
+        `User-Agent` = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:149.0) Gecko/20100101 Firefox/149.0") |> 
+      req_perform(NTD_SERVICE_FILE)
+  }
+  
+  if(file.info(NTD_SERVICE_FILE)$size < 1e4){
+        cat("I was unable to download the NTD Service File. Please try again.\n")
+        stop("Download failed. Please delete the corrupted file by running `unlink('data/mp02/2025_ntd_service.xlsx')` and try again.")
+    }
+
+  read_csv(NTD_SERVICE_FILE) |>
+    mutate(flagged_likely_inaccurate = !is.na(flagged_likely_inaccurate))
+}
+
+NTD_SERVICE <- load_ntd_service()
+```
+
+Now that the datasets are uploaded to R, we will proceed to explore the data.
+
+## Initial Data Exploration
+
+Since the datasets contain multitudes of data across different variables, it is appropriate to get a general idea of the types of variables in each dataset. This can save us from issues down the road when displaying and manipulating the data.
+
+```{r}
+#label: Initial Data Exploration
+
+glimpse(EIA_SEP_REPORT)
+glimpse(NTD_ENERGY)
+glimpse(NTD_SERVICE)
+```
+
+It is appropriate to rename the variables in the NTD_ENERGY report, so we can ensure a more uniform labeling when handling these variables next to those of the other datasets. 
+
+```{r}
+NTD_ENERGY <- NTD_ENERGY |>
+  rename(
+    ntd_id = `NTD ID`,
+    agency_name = `Agency Name`,
+    biodiesel_description = `Bio-Diesel Description`,
+    biodiesel_gallons = `Gallons of Bio-Diesel`,
+    bunkerfield_gallons = `Gallons of Bunker Fuel`,
+    compressed_natgas_gallons = `Gallons of Compressed Natural Gas`,
+    diesel_gallons = `Gallons of Diesel Fuel`,
+    elecbattery_kwhrs = `Kilowatt hours of Electric Battery`,
+    elecpropulsion_kwhrs = `Kilowatt hours of Electric Propulsion`,
+    ethanol_gallons = `Gallons of Ethanol`,
+    gasoline_gallons = `Gallons of Gasoline`,
+    hydrogen_kilograms = `Kilograms of Hydrogen`,
+    kerosene_gallons = `Gallons of Kerosene`,
+    liquified_natgas_gallons = `Gallons of Liquified Nat Gas`,
+    petgas_gallons = `Gallons of Liquified Petroleum Gas`
+  )
+
+names(NTD_ENERGY)
+```
+
+
+Now that we have recoded the data, we can take an overview peek into the values of each dataset.
+
+```{r}
+summary(EIA_SEP_REPORT)
+summary(NTD_ENERGY)
+summary(NTD_SERVICE)
+
+glimpse(EIA_SEP_REPORT)
+glimpse(NTD_ENERGY)
+glimpse(NTD_SERVICE)
+
+skim(EIA_SEP_REPORT)
+skim(NTD_ENERGY)
+skim(NTD_SERVICE)
+```
+
+#### Task 2. Recoding the Mode column
+
+We will now proceed to recode the Mode column. Since we are exploring these public transit methods in-depth, it would be useful to have the abbreviations for the variable's values as well as what they stand for. 
+
+```{r}
+table(NTD_ENERGY$Mode)
+
+NTD_ENERGY <- NTD_ENERGY |>
+    mutate(Mode=recode_values(Mode, 
+        "AR" ~ "Alaska Railroad",
+        "CB" ~ "Commuter Bus", 
+        "CC" ~ "Cable Car",
+        "CR" ~ "Commuter Rail",
+        "DR" ~ "Demand Response",
+        "FB" ~ "Ferryboat",
+        "HR" ~ "Heavy Rail Passenger Cars",
+        "IP" ~ "Inclined Plane",
+        "LR" ~ "Light Rail Vehicles",
+        "MB" ~ "Bus",
+        "MG" ~ "Monorail and Automated Guideway modes",
+        "RB" ~ "Bus Rapid Transit",
+        "SR" ~ "Streetcar Rail",
+        "TB" ~ "Trolleybuses",
+        "TR" ~ "Aerial Tramways",
+        "VP" ~ "Vanpool",
+        "YR" ~ "Hybrid Rail",
+        default="Unknown"))
+```
+
+## Data Integration and Initial Exploration 
+
+Now that we have our data ready for exploration, we will begin answering some questions that can give us an idea of what to analyze for. 
+
+#### Task 3a Q2: Which states have the "dirtiest" electricity mix?
+
+We create a subset of our data limited to the top 5, order by state, and extract the CO2_MWh variable. 
+
+```{r}
+SEP_dirtiest_electricity <- EIA_SEP_REPORT |>
+  group_by(state) |>
+  summarise(
+    CO2_MWh_score = sum(CO2_MWh, na.rm = TRUE)
+    ) |>
+    arrange(desc(CO2_MWh_score)) |>
+    slice_head(n = 5) |>
+    ungroup()
+
+SEP_dirtiest_electricity |>
+  gt() |>
+  tab_header(
+    title = "Top 5 States with Dirtiest Electricity Mix",
+    subtitle = "Ranked by Pounds of CO2 Emitted per MWh"
+    ) |>
+    cols_label(
+      state = "State",
+      CO2_MWh_score = "Lbs CO2 emitted per MWH",
+    )
+```
+
+#### Task 3a Q1: Which 5 states have the most expensive retail electricity?
+
+We create a table where we extract our variable of interest (electricity_price_MWh) and order it by state.
+
+```{r}
+library(ggplot2)
+elec_price_plot_q1 <- EIA_SEP_REPORT |>
+  slice_max(order_by = electricity_price_MWh, n = 5) |>
+  ggplot(aes(x = reorder(state, electricity_price_MWh), y = electricity_price_MWh)) +
+geom_col(fill = "steelblue") +
+geom_text(
+  aes(label = sprintf("%.1f", electricity_price_MWh)),
+  hjust = -0.2,
+  color = "black",
+  size = 4
+) +
+coord_flip() +
+labs(
+  title = "Top 5 States by Electricity Cost",
+  x = "State",
+  y = "Average Retail Electricity Price (USD)"
+) +
+theme_minimal()
+
+print(elec_price_plot_q1)
+
+```
+
+
+#### Task 3a Q3: On average, how many lbs of CO2 are emitted per MWh of electricity produced in the US?
+
+Placeholder
+
+```{r}
+national_co2_elec <- EIA_SEP_REPORT |>
+  summarize(weighted_co2avg = sum(CO2_MWh * generation_MWh, na.rm = TRUE) / sum(generation_MWh, na.rm = TRUE))
+pull(national_co2_elec)
+```
+
+#### Task 3a Q5: How many times cleaner is New York's energy mix than that of Texas?
+
+```{r}
+NY_co2 <- EIA_SEP_REPORT |>
+  filter(state == "New York") |>
+  pull(CO2_MWh)
+  
+TX_co2 <- EIA_SEP_REPORT |>
+  filter(state == "Texas") |>
+  pull(CO2_MWh)
+  
+TX_co2 / NY_co2
+```
+
+We can see that New York's electricity mix is 1.53 times cleaner than Texas'.
+
+#### Task 3b Q1: Which five transit agencies used the most gallons of fuel (all types) and how did it breakdown by type?
+
+For this task, we will obtain a sum score of each fuel type. We will aggregrate these scores together and order them by state in descending order, cutting it at 5 entries. 
+
+```{r}
+NTD_most_fuel <- NTD_ENERGY |>
+  group_by(ntd_id, agency_name) |>
+  summarise(
+    biodiesel_score = sum(biodiesel_gallons, na.rm = TRUE),
+    bunkerfield_score = sum(bunkerfield_gallons, na.rm = TRUE),
+    comp_natgas_score = sum(compressed_natgas_gallons, na.rm = TRUE),
+    diesel_score = sum(diesel_gallons, na.rm = TRUE),
+    ethanol_score = sum(ethanol_gallons, na.rm = TRUE),
+    gasoline_score = sum(gasoline_gallons, na.rm = TRUE),
+    .groups = "drop"
+    ) |>
+    mutate(total_gallons = biodiesel_score + bunkerfield_score + comp_natgas_score + diesel_score + ethanol_score + gasoline_score) |>
+    arrange(desc(total_gallons)) |>
+    slice_max(order_by = total_gallons, n = 5) |>
+    ungroup()
+
+NTD_most_fuel |>
+  gt() |>
+  tab_header(title = "Top 5 Transit Agencies by Total Fuel Usage") |>
+  cols_label(
+    ntd_id            = "NTD ID",
+    agency_name       = "Agency Name",
+    biodiesel_score   = "Biodiesel (gal)",
+    bunkerfield_score = "Bunkerfield (gal)",
+    comp_natgas_score = "Compressed Nat Gas (gal)",
+    diesel_score      = "Diesel (gal)",
+    ethanol_score     = "Ethanol (gal)",
+    gasoline_score    = "Gasoline (gal)",
+    total_gallons     = "Total Gallons"
+  ) |>
+  fmt_number(columns = ends_with("score") | total_gallons, decimals = 0)
+```
+
+
+#### Task 3c Q1: Which five transit services have the most UPT annually?
+
+Our variable of interest is total_UPT, which contains the number of total unlinked passenger trips during 2025. We aggregate this variable into a score, which we can then plug into a table where it's ordered by agency.
+
+```{r}  
+
+
+top_UPT_services <- NTD_SERVICE |> 
+  group_by(AGENCY, mode) |> 
+  summarise(UPT_sum = sum(total_upt, na.rm = TRUE), .groups = "drop") |> 
+  slice_max(order_by = UPT_sum, n = 6, with_ties = FALSE)
+
+print(top_UPT_services)
+
+ggplot(top_UPT_services, aes(x = reorder(AGENCY, UPT_sum), y = UPT_sum, fill = mode)) + 
+  geom_col(position = "dodge", width = 0.7) + 
+  coord_flip() + 
+  scale_x_discrete(labels = function(x) str_wrap(x, width = 12)) + 
+  scale_y_continuous(labels = label_number(scale_cut = cut_short_scale())) + 
+  labs(
+    title = "Top Services by Total UPT Annual Usage",
+    x = "Agency",
+    y = "Total UPT (Sum)",
+    fill = "Transit Mode"
+  ) + 
+  theme_minimal(base_size = 13) + 
+  theme(
+    axis.text.y = element_text(lineheight = 0.85),  
+    plot.title = element_text(face = "bold", margin = margin(b = 10)),
+    panel.grid.minor = element_blank()
+  ) +
+  scale_fill_brewer(palette = "Set1",
+  labels = c(
+    "HR" = "Heavy Rail",
+    "MB" = "Motor Bus"
+    )
+)
+```
+
+Interestingly enough, the New York MTA serves so many riders that it's bus and subway systems technically rank one & two in the overall list! We expanded the slice_max command to n=6 so we can get 5 different agencies total.
+
+#### Task 3c Q2: What is the average trip length on MTA NYC?
+
+After selecting our agency of interest, we create aggregate scores of passenger miles and total UPT. We can divide passenger miles by total UPT to find out the average trip length.
+```{r}
+mta_avg_trip_length <- NTD_SERVICE |>
+filter(NTD_ID == "20008" | str_detect(AGENCY, "MTA New York City Transit")) |>
+  summarise(
+    total_PMT_sum = sum(sum_passenger_miles, na.rm = TRUE),
+    total_UPT_sum = sum(total_upt, na.rm = TRUE),
+    average_trip_length_miles = total_PMT_sum/total_UPT_sum,
+    .groups = "drop"
+    )
+print(mta_avg_trip_length)
+```
+
+The average trip length is 3.18 miles, which makes perfect sense for a part of the distance that commuters from outside boroughs take when they go into Manhattan. 
+
+#### Task 3c Q5: Are all states represented in this data?
+
+We pull our list of states represented and print it for our reference. 
+
+```{r}
+states_rep <- NTD_SERVICE |>
+  distinct(state) |>
+  pull(state)
+
+print(states_rep)
+```
+
+It is illegal for states not to submit their data to the NTD, thus we can confirm in our list that every state, including territories such as Puerto Rico, are present in the dataset. 
+
+## Data Analysis
+
+For the next step in our analysis, we must take our datasets and join them together. This will allow us to gauge the agencies' metrics across their state location, transit methods, fuel sources, electricity expenditure, and CO2 emissions. 
+
+#### Task 5: Calculate Emissions
+
+It appears that in our NTD_SERVICE and NTD_ENERGY datasets, the variables by which we wish to make the join command don't match in their names. Although we could use a line inside the code such as "'AGENCY' == "agency_name", we can create dummy datasets where the variables' names match. This can save us potential headaches. 
+
+```{r}
+ntd_servicev2 <- NTD_SERVICE |>
+  rename(agency_name = AGENCY)
+  
+ntd_energyv2 <- NTD_ENERGY |>
+  rename(mode = Mode)
+  
+eia_sepv2 <- EIA_SEP_REPORT |>
+  rename(full_state = state,
+        state = abbreviation)
+  
+combined_data <- ntd_servicev2 |>
+  left_join(ntd_energyv2, by = c("agency_name", "mode")) |>
+  left_join(eia_sepv2, by = c("state"))
+```
+
+## Press Release
+
+Due to unforeseen circumstances, it is with deep regret that I must express that the GTA VI awards were unable to be ascertained due to issues with the joining of the datasets utilized for this analysis. My best attempt was made, but the issues surrounding the transfer of fuel usage into the joined datasets without resulting into NA values proved to be quite a difficult challenge to surmount. It seems that GTA VI, the videogame, will in fact come out before this analysis is done, which is a massive blotch upon the GTA, as it seems we will be unable to reclaim the name from our competitor for the foreseeable future. 
+
+As Executive Director, I bear the full responsibility for the failure to produce the awards. I will redouble my efforts towards the next round of awards that we gaze upon at this wonderful institution which happens to bear the same name as a $500 billion dollar videogame that rewards the rampant misuse of just about every type of fuel out there. Thank you very much for your attention.
+
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+Google Gemini was utilized for de-bugging of code in analysis
