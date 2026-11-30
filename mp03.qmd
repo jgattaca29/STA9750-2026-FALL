@@ -1,5 +1,671 @@
 ---
-title: "Mini-Project Placeholder"
+title: "Mini-Project #03: Where My People At?"
+author: "Juan Gatica"
+format:
+  html:
+    code-fold: true
+    toc: true
+execute:
+  warning: false
+  message: false 
 ---
+*The following article was originally published in Welcomed by the New Colossus: An Atlas of American Communities.*
 
-This is a placeholder for STA9750 Mini-Project 3. Check back soon for more!
+It is well-understood how metropolitan areas of the United States are largely composed by diverse immigrant populations that have entered "the Melting Pot" over generations. However, it is also understood that these populations have formed enclaves in these metropolitan areas. These enclaves occur due to various phenomena including redlining, proximity to community, as well as the larger socioeconomic trends that dominate the respective time period. 
+
+To illustrate this trend, we will be analyzing the Guatemalan population in both the New York City metropolitan area and in the larger United States. This will be an interesting endeavor, as the Guatemalan population gets overlooked compared to the much larger populations from other Latin American countries in New York City, such as the Mexican and Ecuadorean populations. Nonetheless, along with Belize, Guatemala is the closest country in the North American continent to the United States. Thus, it is interesting to see the degree of presence that these communities have. 
+
+## Data Acquisition
+
+For this analysis, we will be mainly utilizing the American Community Survey (ACS) from the US Census Bureau. We will combine these estimates with PLUTO, New York City's primary database of buildings. 
+
+### Task 0: Data Acquisition - Census Data Key
+
+Prior to doing this analysis, a census key was granted by the US Census Bureau website after filling out a request form. This is needed to be able to access the datasets.
+
+### Task 1: Data Acquisition - CBSA Population Breakdown
+
+We begin the data import process with the download of core-based statistical area. We will utilize these data to get total population estimates from the latest American Community Survey (ACS). We make sure to rename the identifier that the survey uses for the Guatemalan population. 
+
+```{r}
+
+readRenviron("~/.Renviron")
+
+
+#These will be the packages we use for this analysis
+
+library(tidyverse)
+library(tidycensus)
+library(fs)
+library(sf)
+library(httr2)
+library(scales)
+library(tigris)
+
+# Cache downloaded TIGER/Line boundary shapefiles locally
+options(tigris_use_cache = TRUE)
+
+load_cbsa_data <- function() {
+  # 1. Obligatory local project directory line 
+  
+  data_dir <- path("data", "mp03") 
+  
+  if (!dir_exists(data_dir)) {
+    dir_create(data_dir, showWarnings = FALSE, recurse = TRUE)
+  }
+  
+  local_file <- path(data_dir, "cbsa_guatemalan_acs.rds")
+  
+  # 2. Download and cache in case local file doesn't exist
+  
+  if (!file_exists(local_file)) {
+    acs_vars <- c(
+      total_pop = "B01003_001",
+      guatemalan_pop = "B03001_010"
+    )
+    
+    cbsa_raw <- get_acs(
+      geography = "cbsa",
+      variables = acs_vars,
+      year = 2024,
+      survey = "acs5",
+      geometry = TRUE,
+      output = "wide"
+    )
+    
+    write_rds(cbsa_raw, local_file)
+  }
+  
+  # 3. Read cached dataset
+  read_rds(local_file)
+}
+
+CBSA_DATA <- load_cbsa_data()
+```
+
+Now that the data are downloaded, it is good to take a glance at the data to make sure it looks correct. In this instance, we will check the top ten areas with the most Guatemalans in the United States.
+
+```{r}
+
+CBSA_DATA |>
+  sf::st_drop_geometry() |> # Drops heavy map polygons so the table prints fast
+  arrange(desc(guatemalan_popE)) |>
+  select(NAME, total_popE, guatemalan_popE) |>
+  head(10)
+```
+
+As we can see, the top ten areas Guatemalans live in are some of the largest metropolitan areas in the United States. We will go deeper on the New York City portion of the NY-NJ metro area. 
+
+### Task 2: Data Acquisition - NYC Tract Population Breakdown
+
+Next we will run a similar function to Task 1, only that we will download census tract-level data. Similarly to the prior step, we must make sure to cache our results so we don't have to download the data again. 
+
+```{r}
+
+# Save copy of downloaded shapefiles on computer
+
+options(tigris_use_cache = TRUE)
+
+load_tract_data <- function() {
+  data_dir <- path("data", "mp02")
+  
+  if (!dir_exists(data_dir)) {
+    dir_create(data_dir, showWarnings = FALSE, recurse = TRUE)
+  }
+  
+  local_file <- path(data_dir, "tract_guatemalan_acs.rds")
+  
+  if (!file_exists(local_file)) {
+    acs_vars <- c(
+      total_pop = "B01003_001",
+      guatemalan_pop = "B03001_010"
+    )
+    
+    # We use state.abb in the state argument of get_acs()
+    tract_raw <- get_acs(
+      geography = "tract",
+      variables = acs_vars,
+      state = c(state.abb, "DC", "PR"),
+      year = 2024,
+      survey = "acs5",
+      geometry = TRUE,
+      output = "wide"
+    )
+    
+    write_rds(tract_raw, local_file)
+  }
+  
+  read_rds(local_file)
+}
+
+#
+
+TRACT_DATA <- load_tract_data()
+```
+
+### Task 3: Data Acquisition - NYC NTA's
+
+For the next step, we will download the New York City Neighborhood Tabulation Areas to match each neighborhood area to its respective populations.
+
+
+```{r}  
+
+load_nyc_nta <- function() {
+  
+  # Define local paths for the zip file and extracted shapefile folder
+    data_dir <- path("data", "mp02")
+  
+  if (!dir_exists(data_dir)) {
+    dir_create(data_dir, showWarnings = FALSE, recurse = TRUE)
+  }
+  zip_file <- path(data_dir, "nynta2020_26c.zip")
+  extract_dir <- path(data_dir, "nynta2020_26c")
+  
+  # Check that NTA data is present; if not, download via httr2
+  
+  if (!file_exists(zip_file)) {
+    nta_url <- "https://s-media.nyc.gov/agencies/dcp/assets/files/zip/data-tools/bytes/neighborhood-tabulation-areas/nynta2020_26d.zip"
+    
+    request(nta_url) |>
+      req_perform(path = zip_file)
+  }
+  
+  # 3. Unzip the downloaded zip file
+  
+  if (!dir_exists(extract_dir)) {
+    unzip(zipfile = zip_file, exdir = extract_dir)
+  }
+  
+  # 4. Locate shp file
+  
+  shp_file <- dir_ls(extract_dir, recurse = TRUE, glob = "*.shp")[1]
+  
+  # 5. Read .shp file 
+  
+  nta_sf <- st_read(shp_file, quiet = TRUE)
+  
+  # 6. Remove irrelevant columns
+  
+  nta_clean <- nta_sf |>
+    select(
+      -any_of(c("NTAAbbrev", "NTAType", "Shape_Leng", "Shape_Area", "Shape__Area", "Shape__Length"))
+    )
+  
+  # 7. Return the sf object to the caller
+  return(nta_clean)
+}
+
+NYC_NTA <- load_nyc_nta()
+```
+
+### Task 4: Aggregate Tract Data to NTA Level
+
+Now that we have all our locations, we can aggregate the population counts from tract to neighborhood level. We will do so by joining the datasets together. We specify the NYC counties to ensure that those are the rows that match in the spatial join.
+
+```{r}
+
+options(tigris_use_cache = TRUE)
+
+load_nyc_tracts <- function() {
+    data_dir <- path("data", "mp02")
+  
+  if (!dir_exists(data_dir)) {
+    dir_create(data_dir, showWarnings = FALSE, recurse = TRUE)
+  }
+  local_file <- path(data_dir, "nyc_tract_guatemalan_acs.rds")
+  
+  if (!file_exists(local_file)) {
+    acs_vars <- c(
+      total_pop = "B01003_001",
+      guatemalan_pop = "B03001_010"
+    )
+    
+    # Pull NYC Counties 
+    
+    nyc_counties <- c("Bronx", "Kings", "New York", "Queens", "Richmond")
+    
+    tract_raw <- get_acs(
+      geography = "tract",
+      variables = acs_vars,
+      state = "NY",
+      county = nyc_counties,
+      year = 2024,
+      survey = "acs5",
+      geometry = TRUE,
+      output = "wide"
+    )
+    
+    write_rds(tract_raw, local_file)
+  }
+  
+  read_rds(local_file)
+}
+
+NYC_TRACTS <- load_nyc_tracts()
+```
+
+Now we can move on to the actual join.
+
+```{r}
+
+# 1. Align tracts to match NYC Counties
+nyc_tracts_aligned <- NYC_TRACTS |>
+  st_transform(st_crs(NYC_NTA))
+
+# 2. Create spatial join function 
+
+tracts_with_nta <- st_join(
+  nyc_tracts_aligned,
+  NYC_NTA,
+  join = st_intersects,
+  largest = TRUE
+)
+
+# 3. Temporarily drop geometry and aggregate population counts 
+
+nta_guatemalan_summary <- tracts_with_nta |>
+  st_drop_geometry() |>
+  group_by(NTA2020, NTAName, BoroName) |>
+  summarize(
+    total_pop = sum(total_popE, na.rm = TRUE),
+    guatemalan_pop = sum(guatemalan_popE, na.rm = TRUE),
+    guatemalan_pct = (guatemalan_pop / total_pop) * 100,
+    .groups = "drop"
+  )
+
+# 4. Use left join to create dataset that keeps desired rows 
+
+NYC_NTA_GUATEMALAN <- NYC_NTA |>
+  left_join(nta_guatemalan_summary, by = c("NTA2020", "NTAName", "BoroName"))
+```
+
+
+We can do a data check to make sure that the data worked. This can also help us get another feel of the data at a glance. 
+
+```{r}
+NYC_NTA_GUATEMALAN |>
+  st_drop_geometry() |>
+  arrange(desc(guatemalan_pop)) |>
+  select(BoroName, NTAName, total_pop, guatemalan_pop, guatemalan_pct) |>
+  head(10)
+```
+
+### Task 5: Download PLUTO
+
+Finally, we will download the NYC PLUTO (Primary Land Use Tax Lot Output) from the City of New York website. It includes information bout land use and geographic data at the tax lot level.
+
+```{r}  
+#| eval: false
+
+  load_nyc_pluto <- function() {
+  data_dir <- path("data", "mp03")
+  if (!dir_exists(data_dir)) {
+    dir_create(data_dir, showWarnings = FALSE, recurse = TRUE)
+  }
+  
+  local_file <- path(data_dir, "nyc_pluto.csv")
+  
+  if (!file_exists(local_file)) {
+    ENDPOINT <- "https://cityofnewyork.us"
+    
+    BATCH_SIZE <- 1000 
+    OFFSET <- 0
+    END_OF_EXPORT <- FALSE
+    ALL_DATA <- list()
+    
+    while (!END_OF_EXPORT) {
+      cat("Requesting PLUTO rows", OFFSET + 1, "to", OFFSET + BATCH_SIZE, "\n")
+      
+      req <- request(ENDPOINT) |>
+        req_url_query(
+          `$limit`  = BATCH_SIZE,
+          `$offset` = OFFSET,
+          `$order`  = ":id"
+        ) |>
+        req_timeout(120) |>       # Allow up to 120 seconds per request instead of 10s
+        req_retry(max_tries = 4)  # Retry up to 4 times if the server briefly stalls
+      
+      resp <- req_perform(req)
+      
+      batch_data <- read_csv(
+        I(resp_body_string(resp)),
+        col_types = cols(.default = col_character()),
+        show_col_types = FALSE
+      )
+      
+      ALL_DATA <- c(ALL_DATA, list(batch_data))
+      
+      if (nrow(batch_data) < BATCH_SIZE) {
+        END_OF_EXPORT <- TRUE
+        cat("End of PLUTO Data Export Reached\n")
+      } else {
+        OFFSET <- OFFSET + BATCH_SIZE
+        Sys.sleep(0.5)
+      }
+    }
+    
+    PLUTO_COMBINED <- bind_rows(ALL_DATA) |>
+      type_convert()
+    
+    cat("Data export complete:", nrow(PLUTO_COMBINED), "rows and", ncol(PLUTO_COMBINED), "columns.\n")
+    
+    write_csv(PLUTO_COMBINED, local_file)
+  }
+  
+  read_csv(local_file, show_col_types = FALSE)
+}
+
+NYC_PLUTO <- load_nyc_pluto()
+
+#During this analysis, the PLUTO data were unable to be downloaded due to the NYC gov Data website being down. The function was still written for the sake of including the code. 
+```
+
+We will also have to prepare these data along with a check to make sure it runs correctly.
+
+```{r}  
+#| eval: false
+# 1. Check total rows & columns (NYC PLUTO has ~857,000–860,000 tax lots and ~90+ columns)
+cat("Dimensions:", nrow(NYC_PLUTO), "rows x", ncol(NYC_PLUTO), "columns\n")
+
+# 2. Check for duplicate rows (verifies pagination $offset didn't repeat pages)
+cat("Unique BBLs (Borough-Block-Lot):", n_distinct(NYC_PLUTO$bbl), "\n")
+
+# 3. Verify all columns required for Questions 1–10 exist and check their types
+required_cols <- c(
+  "borough", "bbl", "bct2020", "officearea", "resarea", 
+  "unitsres", "comarea", "bldgarea", "numfloors", "latitude", "longitude"
+)
+
+missing_cols <- setdiff(required_cols, names(NYC_PLUTO))
+if (length(missing_cols) == 0) {
+  cat("All required columns are present!\n")
+} else {
+  cat("WARNING - Missing columns:", paste(missing_cols, collapse = ", "), "\n")
+}
+
+# 4. Inspect borough breakdown, missing coordinates, and key numeric ranges
+names(NYC_PLUTO)
+
+NYC_PLUTO |>
+  summarize(
+    total_rows        = n(),
+    missing_coords    = sum(is.na(latitude) | is.na(longitude)),
+    missing_bct2020   = sum(is.na(bct2020)),
+    total_res_units   = sum(as.numeric(unitsres), na.rm = TRUE),
+    total_office_sqft = sum(as.numeric(officearea), na.rm = TRUE),
+    max_floors        = max(as.numeric(numfloors), na.rm = TRUE)
+  )
+```
+
+### Tasks 6 & 7: Exploratory Data Analysis via Atlas of American Communities Entry
+
+Now that we have our data prepared, we will proceed to conduct a closer analysis of the data. 
+
+According to the Pew Research Center analysis of the ACS, an estimated 1.8 million Hispanics of Guatemalan origin lived in the United States in 2021. They are also the sixth-largest population of Hispanic origin in the US, with the population increasing by 336% from 410,000 to 1.8 million from 2000 to 2021. For the same year range, the Guatemalan foreign-born population living in the US increased 222% from 320,000 to 1 million.(1) 
+
+#### Q4: Percentage of Guatemalan population in metro areas other than NY/NJ
+
+It is a good idea to dig a little deeper into these statistics. From our earlier data check, we saw that the LA, NY/NJ, DMV, MIA, HOUS, and SF/OAK/FRE metro areas are the ones with the most Guatemalans. However, we can go a little further by analyzing more specific metro areas with the highest percentages of Guatemalans.
+
+```{r}
+
+#| df-print: kable
+
+q4_major_metros <- CBSA_DATA |>
+  st_drop_geometry() |>
+  filter(!str_detect(NAME, "New York-Newark"), str_detect(NAME, "Metro Area")) |>
+  mutate(guatemalan_pct = (guatemalan_popE / total_popE) * 100) |>
+  arrange(desc(guatemalan_pct)) |>
+  slice_head(n = 10) |>
+  mutate(
+    Rank = row_number(),
+    NAME = str_remove(NAME, " Metro Area"),
+    total_popE = format(total_popE, big.mark = ","),
+    guatemalan_popE = format(guatemalan_popE, big.mark = ","),
+    guatemalan_pct = paste0(round(guatemalan_pct, 2), "%")
+  ) |>
+  select(
+    `Metropolitan Area` = NAME,
+    `Total Population` = total_popE,
+    `Guatemalan Population` = guatemalan_popE,
+    `Guatemalan Share` = guatemalan_pct
+  )
+
+q4_major_metros
+```
+
+We can see that the Trenton-Princeton Metro area has the highest percentage of Guatemalans as a whole with 6.05%. After Grand Island, Nebraska, the 3 following areas are all along the Southeastern United States, and finally the Sioux City metro area in the Iowa-Nebraska-South Dakota state lines.
+
+#### Q5: Distribution of ancentries in a non-NYC city
+
+Going deeper into the data, it can also be useful to see the overall ancestries in one of the cities within our ranking of cities with highest population share of Guatemalans. We will do Grand Island, Nebraska.
+
+```{r}
+#| df-print: kable
+
+# 1. Grab Grand Island, NE directly from your Question 4 CBSA dataset
+grand_island <- CBSA_DATA |>
+  st_drop_geometry() |>
+  filter(str_detect(NAME, "Grand Island, NE"))
+
+gi_geoid <- grand_island |> pull(GEOID)
+gi_name  <- grand_island |> pull(NAME)
+
+# 2. Pull Non-Hispanic race groups (B03002) + Hispanic origin groups (B03001)
+combined_vars <- c(
+  total_pop         = "B03002_001",
+  nh_white          = "B03002_003", # Not Hispanic: White alone
+  nh_black          = "B03002_004", # Not Hispanic: Black or African American alone
+  nh_native         = "B03002_005", # Not Hispanic: American Indian / Alaska Native alone
+  nh_asian          = "B03002_006", # Not Hispanic: Asian alone
+  nh_pacific        = "B03002_007", # Not Hispanic: Native Hawaiian / Pacific Islander alone
+  nh_other_race     = "B03002_008", # Not Hispanic: Some other race alone
+  nh_two_or_more    = "B03002_009", # Not Hispanic: Two or more races
+  mexican           = "B03001_004",
+  puerto_rican      = "B03001_005",
+  cuban             = "B03001_006",
+  dominican         = "B03001_007",
+  central_am_all    = "B03001_008",
+  guatemalan        = "B03001_010",
+  south_american    = "B03001_016",
+  other_hispanic    = "B03001_027"
+)
+
+q5_raw <- get_acs(
+  geography = "cbsa",
+  variables = combined_vars,
+  year = 2024,
+  survey = "acs5"
+) |>
+  filter(GEOID == gi_geoid)
+
+# 3. Calculate "Other Central American (excl. Guatemalan)" & group smaller non-Hispanic categories
+total_pop_val <- q5_raw |> filter(variable == "total_pop") |> pull(estimate)
+other_ca_val  <- (q5_raw |> filter(variable == "central_am_all") |> pull(estimate)) -
+                 (q5_raw |> filter(variable == "guatemalan") |> pull(estimate))
+nh_other_all  <- q5_raw |>
+  filter(variable %in% c("nh_native", "nh_pacific", "nh_other_race", "nh_two_or_more")) |>
+  summarize(est = sum(estimate)) |>
+  pull(est)
+
+q5_grand_island <- q5_raw |>
+  filter(!variable %in% c("total_pop", "central_am_all", "nh_native", "nh_pacific", "nh_other_race", "nh_two_or_more")) |>
+  add_row(GEOID = gi_geoid, NAME = gi_name, variable = "other_central_american", estimate = other_ca_val, moe = NA) |>
+  add_row(GEOID = gi_geoid, NAME = gi_name, variable = "nh_other_multiracial", estimate = nh_other_all, moe = NA) |>
+  mutate(
+    `Demographic / Origin Group` = recode(
+      variable,
+      nh_white               = "White / Caucasian (Not Hispanic)",
+      nh_black               = "Black or African American (Not Hispanic)",
+      nh_asian               = "Asian (Not Hispanic)",
+      nh_other_multiracial   = "Other / Multiracial (Not Hispanic)",
+      mexican                = "Hispanic: Mexican",
+      puerto_rican           = "Hispanic: Puerto Rican",
+      cuban                  = "Hispanic: Cuban",
+      dominican              = "Hispanic: Dominican",
+      guatemalan             = "Hispanic: Guatemalan",
+      other_central_american = "Hispanic: Other Central American (excl. Guatemalan)",
+      south_american         = "Hispanic: South American",
+      other_hispanic         = "Hispanic: Other Hispanic or Latino"
+    ),
+    share = (estimate / total_pop_val) * 100
+  ) |>
+  arrange(desc(estimate)) |>
+  mutate(
+    Population = format(estimate, big.mark = ","),
+    `Share of Metro` = paste0(round(share, 2), "%")
+  ) |>
+  select(`Demographic / Origin Group`, Population, `Share of Metro`)
+
+q5_grand_island
+```
+
+We can see that the metro area itself is about 66.1% White/Caucasian, with Mexican and Guatemalan populations amounting to about 14.4 and 5.5%, respectively. Multiracial people and Black/African American take up the rest of the ranking. According to the LA times, our population of interest, Guatemalans, have historical ties to the metro area in terms of the meatpacking industry attracting Mexicans and Guatemalans to fulfill the workforce.(2) 
+
+#### Q6: Percentage of US residents with Guatemalan ancestry in NY & in other metro areas
+
+Going back to the figures relating to Guatemalans in NY/NJ, we can utilize the ACS dataset to dig deeper into how much do NY Guatemalans amount to the grand total of US residents with Guatemalan ancestry:
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+
+# 1. Get national U.S. Guatemalan population denominator
+us_guat_total <- get_acs(
+  geography = "us",
+  variables = c(us_guat = "B03001_010"),
+  year = 2024,
+  survey = "acs5"
+) |>
+  pull(estimate)
+
+# 2. Fetch U.S. state boundaries for a clean background map (excluding PR/territories)
+us_states_map <- states(cb = TRUE, resolution = "20m", year = 2024) |>
+  filter(!STATEFP %in% c("72", "60", "66", "69", "78")) |>
+  shift_geometry()
+
+# 3. Compute each Metro Area's share of all U.S. Guatemalans & convert to centroids
+cbsa_points <- CBSA_DATA |>
+  filter(
+    str_detect(NAME, "Metro Area"),
+    !str_detect(NAME, ", PR"), # Match continental + AK/HI state map
+    guatemalan_popE > 0
+  ) |>
+  mutate(pct_of_us = (guatemalan_popE / us_guat_total) * 100) |>
+  shift_geometry() |>
+  st_centroid()
+
+# 4. Extract top 5 metros to label cleanly on the map
+top5_labels <- cbsa_points |>
+  arrange(desc(pct_of_us)) |>
+  slice_head(n = 5) |>
+  mutate(
+    short_label = paste0(
+      str_extract(NAME, "^[^,-]+"), ", ",
+      str_extract(NAME, "[A-Z]{2}"), "\n(",
+      round(pct_of_us, 1), "%)"
+    ),
+    coords = st_coordinates(geometry),
+    X = coords[, 1],
+    Y = coords[, 2]
+  ) |>
+  st_drop_geometry()
+
+# 5. Build the U.S. proportional symbol map
+ggplot() +
+  geom_sf(data = us_states_map, fill = "#f4f6f8", color = "#cfd8dc", linewidth = 0.3) +
+  geom_sf(
+    data = cbsa_points |> arrange(pct_of_us), # Plot larger bubbles on top
+    aes(size = pct_of_us, color = pct_of_us),
+    alpha = 0.75
+  ) +
+  geom_text(
+    data = top5_labels,
+    aes(x = X, y = Y, label = short_label),
+    size = 3,
+    fontface = "bold",
+    color = "#1a252f",
+    nudge_y = 140000,
+    check_overlap = TRUE
+  ) +
+  scale_size_continuous(
+    range = c(1, 16),
+    name = "Share of All U.S.\nGuatemalans (%)",
+    breaks = c(1, 5, 10, 15)
+  ) +
+  scale_color_viridis_c(
+    option = "plasma",
+    direction = -1,
+    name = "Share of All U.S.\nGuatemalans (%)",
+    breaks = c(1, 5, 10, 15)
+  ) +
+  guides(color = guide_legend(), size = guide_legend()) +
+  labs(
+    title = "Geographic Concentration of the U.S. Guatemalan Population by Metro Area",
+    subtitle = "Bubble size and color show each metro's percentage of all U.S. Guatemalan residents (2024 5-Year ACS)",
+    caption = "Source: U.S. Census Bureau, 2024 5-Year ACS (Table B03001)"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 10, color = "#4a5568"),
+    legend.position = "right"
+  )
+```
+For our area of interest, NY/NJ Guatemalans amount to about 7.8% of total US residents with Guatemalan ancestry in the US. The LA area dominates the rankings with 16.3%, with DMV (5.2%), MIA (4.5%), and HOUS (3.6%) following.  
+
+On a larger picture, these trends of concentration of diverse populations tie into well-known historical patterns of metro areas being the culmination of the industrialization movements that started in the 19th Century. Even when the industries that many of these Guatemalans work in, such as produce or meatpacking industries, they still concentrate largely among large metro areas. 
+
+#### Q7: Linear relationship between population and housing across NYC tracts
+
+This insight into metro areas invites more lines for research dedicated to the relationship between socioeconomic factors and population. We can build a linear model that analyzes the relationship between housing units and how the NYC population is allocated among them.
+
+```{r}
+
+# Pull NYC tract-level Total Population (B01003_001) and Total Housing Units (B25001_001)
+nyc_tract_housing_acs <- get_acs(
+  geography = "tract",
+  variables = c(
+    total_pop     = "B01003_001",
+    housing_units = "B25001_001"
+  ),
+  state = "NY",
+  county = c("Bronx", "Kings", "New York", "Queens", "Richmond"),
+  year = 2024,
+  survey = "acs5",
+  output = "wide"
+) |>
+  filter(total_popE > 0, housing_unitsE > 0)
+
+# Scatter plot comparing linear (red) vs. smoothed LOESS (blue) trend
+ggplot(nyc_tract_housing_acs, aes(x = housing_unitsE, y = total_popE)) +
+  geom_point(alpha = 0.25, color = "#2c3e50") +
+  geom_smooth(method = "lm", color = "#e74c3c", se = FALSE, linewidth = 1) +
+  geom_smooth(method = "loess", color = "#3498db", se = FALSE, linewidth = 1) +
+  scale_x_continuous(labels = scales::comma) +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    title = "NYC Census Tracts: Total Population vs. Housing Units",
+    subtitle = "Red = Linear Fit (OLS) | Blue = Smoothed Trend (LOESS)",
+    x = "Total Housing Units",
+    y = "Total Population"
+  ) +
+  theme_minimal()
+
+lm_fit <- lm(total_popE ~ housing_unitsE, data = nyc_tract_housing_acs)
+summary(lm_fit)
+```
+
+
+We can see how most of the data clusters to form what looks like a normal distribution, as the red line, which is an ordinary least squares regression line, forms what appears to be a linear relationship. However, outliers become significant as the model line progresses. The blue line, which follows the actual trend of the data, shows curvature in the distribution. This means that the relationship between Total Housing Units Tracts and Total Population is more complex than a linear relationship. 
+
+In terms of describing what exactly drives these data trends, tracts in Manhattan are smaller than those in outer boroughs. In many of these tracts, housing units contain a smaller number of individuals living inside. For outer boroughs, housing units contain, as the trend explains, higher number of families.(3) Thus in our plot, we can see how the trend of higher number of people per home in a larger tract skews the linear relationship. This is a sign of the socioeconomic factors that influence populations, including the Guatemalan population.
+
+### Sources
+1. Moslimani, M., Noé-Bustamante, L., & Shah, S. (2023, August 16). Facts on Hispanics of Guatemalan origin in the United States, 2021. Pew Research Center. https://www.pewresearch.org/race-and-ethnicity/fact-sheet/us-hispanics-facts-on-guatemalan-origin-latinos/
+2. Duara, N. (2017, July 14). Little changed a decade after raid. Los Angeles Times. https://enewspaper.latimes.com/infinity/article_popover_share.aspx?guid=1c80055e-a040-43ee-8412-d19d590a22b9
+3. U.S. Census Bureau. (n.d.). New York profile: Populations and people. Retrieved November 30, 2026, from https://data.census.gov/profile/New_York?g=040XX00US36#populations-and-people
+
+
+
+
