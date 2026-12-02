@@ -322,8 +322,8 @@ Finally, we will download the NYC PLUTO (Primary Land Use Tax Lot Output) from t
           `$offset` = OFFSET,
           `$order`  = ":id"
         ) |>
-        req_timeout(120) |>       # Allow up to 120 seconds per request instead of 10s
-        req_retry(max_tries = 4)  # Retry up to 4 times if the server briefly stalls
+        req_timeout(120) |>       
+        req_retry(max_tries = 4) 
       
       resp <- req_perform(req)
       
@@ -358,43 +358,6 @@ Finally, we will download the NYC PLUTO (Primary Land Use Tax Lot Output) from t
 NYC_PLUTO <- load_nyc_pluto()
 
 #During this analysis, the PLUTO data were unable to be downloaded due to the NYC gov Data website being down. The function was still written for the sake of including the code. 
-```
-
-We will also have to prepare these data along with a check to make sure it runs correctly.
-
-```{r}  
-#| eval: false
-# 1. Check total rows & columns (NYC PLUTO has ~857,000–860,000 tax lots and ~90+ columns)
-cat("Dimensions:", nrow(NYC_PLUTO), "rows x", ncol(NYC_PLUTO), "columns\n")
-
-# 2. Check for duplicate rows (verifies pagination $offset didn't repeat pages)
-cat("Unique BBLs (Borough-Block-Lot):", n_distinct(NYC_PLUTO$bbl), "\n")
-
-# 3. Verify all columns required for Questions 1–10 exist and check their types
-required_cols <- c(
-  "borough", "bbl", "bct2020", "officearea", "resarea", 
-  "unitsres", "comarea", "bldgarea", "numfloors", "latitude", "longitude"
-)
-
-missing_cols <- setdiff(required_cols, names(NYC_PLUTO))
-if (length(missing_cols) == 0) {
-  cat("All required columns are present!\n")
-} else {
-  cat("WARNING - Missing columns:", paste(missing_cols, collapse = ", "), "\n")
-}
-
-# 4. Inspect borough breakdown, missing coordinates, and key numeric ranges
-names(NYC_PLUTO)
-
-NYC_PLUTO |>
-  summarize(
-    total_rows        = n(),
-    missing_coords    = sum(is.na(latitude) | is.na(longitude)),
-    missing_bct2020   = sum(is.na(bct2020)),
-    total_res_units   = sum(as.numeric(unitsres), na.rm = TRUE),
-    total_office_sqft = sum(as.numeric(officearea), na.rm = TRUE),
-    max_floors        = max(as.numeric(numfloors), na.rm = TRUE)
-  )
 ```
 
 ### Tasks 6 & 7: Exploratory Data Analysis via Atlas of American Communities Entry
@@ -571,7 +534,7 @@ top5_labels <- cbsa_points |>
   ) |>
   st_drop_geometry()
 
-# 5. Build the U.S. proportional symbol map
+# 5. US Map
 ggplot() +
   geom_sf(data = us_states_map, fill = "#f4f6f8", color = "#cfd8dc", linewidth = 0.3) +
   geom_sf(
@@ -637,7 +600,7 @@ nyc_tract_housing_acs <- get_acs(
 ) |>
   filter(total_popE > 0, housing_unitsE > 0)
 
-# Scatter plot comparing linear (red) vs. smoothed LOESS (blue) trend
+# Scatter plot 
 ggplot(nyc_tract_housing_acs, aes(x = housing_unitsE, y = total_popE)) +
   geom_point(alpha = 0.25, color = "#2c3e50") +
   geom_smooth(method = "lm", color = "#e74c3c", se = FALSE, linewidth = 1) +
@@ -666,6 +629,10 @@ In terms of describing what exactly drives these data trends, tracts in Manhatta
 2. Duara, N. (2017, July 14). Little changed a decade after raid. Los Angeles Times. https://enewspaper.latimes.com/infinity/article_popover_share.aspx?guid=1c80055e-a040-43ee-8412-d19d590a22b9
 3. U.S. Census Bureau. (n.d.). New York profile: Populations and people. Retrieved November 30, 2026, from https://data.census.gov/profile/New_York?g=040XX00US36#populations-and-people
 
+### AI Usage Statement
 
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+Google Gemini was utilized for this project to help write code in this project. All non-code text was generated without use of any generative AI tools. 
+:::
 
 
