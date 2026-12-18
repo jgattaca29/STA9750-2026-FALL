@@ -277,10 +277,58 @@ league_summary_by_season <- sq1_df |>
     .groups = "drop"
   )
 
-print(league_summary_by_season)
+library(dplyr)
+library(gt)
+
+league_summary_by_season |>
+  gt() |>
+  tab_header(
+    title = "League Summary by Season",
+    subtitle = "Average possession, non-penalty shots, and npxG metrics"
+  ) |>
+  cols_label(
+    season = "Season",
+    avg_possession = "Avg Possession (%)",
+    avg_shots_per_match_us = "Non-Pen Shots / Match",
+    avg_npxg_per_shot_us = "Weighted npxG / Shot (US)",
+    avg_npxg_per_shot_opta = "Avg npxG / Shot (Opta)"
+  ) |>
+  fmt_number(
+    columns = c(avg_possession, avg_shots_per_match_us),
+    decimals = 1
+  ) |>
+  fmt_number(
+    columns = c(avg_npxg_per_shot_us, avg_npxg_per_shot_opta),
+    decimals = 3
+  )
 
 ```
 We will also conduct a tibble that summarises the overall means for the league across the seasons in the dataset.
+
+library(dplyr)
+library(gt)
+
+league_summary_by_season |>
+  gt() |>
+  tab_header(
+    title = "League Summary by Season",
+    subtitle = "Average possession, non-penalty shots, and npxG metrics"
+  ) |>
+  cols_label(
+    season = "Season",
+    avg_possession = "Avg Possession (%)",
+    avg_shots_per_match_us = "Non-Pen Shots / Match",
+    avg_npxg_per_shot_us = "Weighted npxG / Shot (US)",
+    avg_npxg_per_shot_opta = "Avg npxG / Shot (Opta)"
+  ) |>
+  fmt_number(
+    columns = c(avg_possession, avg_shots_per_match_us),
+    decimals = 1
+  ) |>
+  fmt_number(
+    columns = c(avg_npxg_per_shot_us, avg_npxg_per_shot_opta),
+    decimals = 3
+  )
 
 
 ```{r}
