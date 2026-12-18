@@ -556,24 +556,6 @@ combined_poss_tbl
 
 ```
 
-Now that we have our table, we will conduct a quick calculation of the league-wide season averages for npxG per season.
-
-
-```{r}
-league_avg_by_season <- sq1_df |>
-  group_by(season_end_year) |>
-  summarise(
-    season_mean_us        = mean(npxg_per_shot_us, na.rm = TRUE),
-    season_weighted_us    = weighted.mean(npxg_per_shot_us, w = non_pen_shots_us, na.rm = TRUE),
-    season_mean_opta      = mean(npxg_per_shot_opta, na.rm = TRUE),
-    .groups = "drop"
-  )
-
-print(league_avg_by_season)
-
-```
-
-
 Unsurprisingly, Manchester City takes the top four spots for each season in the dataset. The team at the time was coached by Pep Guardiola, who is known for trailblazing the high possession approach we described during the "Defining Terms" section of this analysis when he was the manager at FC Barcelona during its most winning phase from the years 2008-12. All the teams listed in the Highest Possession list finished in the top 5 for the respective season. No team fell below 60% possession. 
 
 As for teams posting the lowest possession per season, all placed in the lower half of the league positions, with six placing in the lowest quartile. By and large, they all perform lower on the npxG score compared to highest-possession teams, except Bournemouth in 2022-23 and Nottingham Forest in 2023-24. For Opta's algorithm, however, Chelsea posted a season average stat in both 2020-21 and 2021-22. 
