@@ -303,33 +303,7 @@ league_summary_by_season |>
   )
 
 ```
-We will also conduct a tibble that summarises the overall means for the league across the seasons in the dataset.
-
-library(dplyr)
-library(gt)
-
-league_summary_by_season |>
-  gt() |>
-  tab_header(
-    title = "League Summary by Season",
-    subtitle = "Average possession, non-penalty shots, and npxG metrics"
-  ) |>
-  cols_label(
-    season = "Season",
-    avg_possession = "Avg Possession (%)",
-    avg_shots_per_match_us = "Non-Pen Shots / Match",
-    avg_npxg_per_shot_us = "Weighted npxG / Shot (US)",
-    avg_npxg_per_shot_opta = "Avg npxG / Shot (Opta)"
-  ) |>
-  fmt_number(
-    columns = c(avg_possession, avg_shots_per_match_us),
-    decimals = 1
-  ) |>
-  fmt_number(
-    columns = c(avg_npxg_per_shot_us, avg_npxg_per_shot_opta),
-    decimals = 3
-  )
-
+We will also conduct a table that summarises the overall means for the league across the seasons in the dataset.
 
 ```{r}
 league_summary_overall <- sq1_df |>
@@ -351,7 +325,32 @@ league_summary_overall <- sq1_df |>
     avg_npxg_per_shot_opta  = mean(npxg_per_shot_opta, na.rm = TRUE),
   )
 
-print(league_summary_overall)
+league_summary_overall |>
+  gt() |>
+  tab_header(
+    title = "Overall League Summary",
+    subtitle = "Combined averages across all four seasons"
+  ) |>
+  cols_label(
+    period = "Period",
+    team_seasons = "Team-Seasons",
+    avg_possession = "Avg Possession (%)",
+    avg_nonpen_shots_match = "Non-Pen Shots / Match",
+    avg_total_shots_match = "Total Shots / Match",
+    avg_npxg_per_shot_us = "Weighted npxG / Shot (US)",
+    avg_npxg_per_shot_opta = "Avg npxG / Shot (Opta)"
+  ) |>
+  fmt_integer(
+    columns = team_seasons
+  ) |>
+  fmt_number(
+    columns = c(avg_possession, avg_nonpen_shots_match, avg_total_shots_match),
+    decimals = 1
+  ) |>
+  fmt_number(
+    columns = c(avg_npxg_per_shot_us, avg_npxg_per_shot_opta),
+    decimals = 3
+  )
 ```
 
 Our variable of interst, average non-penalty xG score per shot quality, hovers between 0.100-0.110 across all seasons for both Understat and Opta equations, with the highest being in the 2023-24 season. Average shots per match league-wide across the dataset came out as 12.7. We can see that as a whole, our variable of interest yields a low likelihood of an expected goal. This can be explained as most average shots in a match can be taken poorly, not even be on target, or defended against successfully. The difference lays in the margins. 
