@@ -1,0 +1,627 @@
+---
+title: "A Primer Into Possession and Non-Penalty xG Shot Generation"
+author: "Juan Gatica"
+code-fold: true
+
+---
+
+## Preface
+
+*In soccer, as in everything else, consumers are far more numerous than producers. Asphalt covers the empty lots where people used to pick up a game, and work devours our leisure time. Most people don’t play, they just watch others play on television or from stands that lie ever farther from the field. Like carnival, soccer has become a mass spectator sport. But just like the carnival spectators who start dancing in the streets, in soccer there are always a few admiring fans who kick the ball every so often out of sheer joy.*
+-Eduardo Galeano, *Soccer in Sun and Shadow*^1^
+
+
+![Paul Scholes playing for Manchester United in 2008](Scholes.png)
+
+The Premier League is widely regarded as the highest-spending & highest-watched top-flight soccer league across the entire world. Comprised of twenty teams, with each of them spending millions of British sterling pounds into building competitive teams, a champion is crowned and three teams are relegated at the end of every season. It is a difficult task to remain competitive from one season to the next, which is why sabermetrics have proven to be the next frontier in adding the "edge" that can result in improved performance. For this analysis, we will concentrate on how ball possession affects the likelihood of goals.
+
+This report is part one of a series of analyses that seek to explore the relationship between expected goals and various facets of "The World's Game", as it is famously known. 
+
+## Defining Terms 
+
+First and foremost, we will set the context for our analysis of ball possession and likelihood of goals. We will set our variables in the form of sabermetrics terms, which are used by analytics teams across the league to gauge player and overall team performance. Our outcome variable is going to be defined as "Non-Penalty xG Score Per Shot". Our predictor variable will be more straightforward, as it will be possession. 
+
+### Non-penalty xG per shot
+
+The website FBRef, one of the most well-known sites for soccer sabermetrics, defines "xG" (expected goals) as "the probability that a shot will result in a goal based on the characteristics of that shot and the events leading up to it". The characteristics that are taken into account when a shot is taken are shooter location, body part that the ball was hit with (head, inside/front of the foot, etc.), type of pass (through ball, cross, set piece, etc.), and type of attack (following a dribble, counter-attack, possession, etc.). What comes out of these considerations is a score from 0 to 1, with 1 being the threshold where a goal is guaranteed. In a match, the shots taken by a team are aggregated into a summed score, which tells the viewer how many "expected goals" came out of a team's overall performance. For our analysis, we will remove penalty shots from consideration, as not only are they performed outside of regular play, but they can also skew summed scores of xG by .75 to .80.^2^ The specific variable we will work with will be labelled as "non-penalty xG per shot". 
+
+### Possession
+
+This stat is significantly more straightforward. Essentially, it is a measure of how long does a team possess the ball throughout a match. Across the Premier League, teams play in a variety of styles. Historically, across not only the Premier League but other top leagues such as Spain's La Liga, Italy's Serie A, Germany's Bundesliga, and France's Ligue 1, ball possession is an indicator of a higher-placed team in a table ("table" meaning the standings every season). Starting in the 2000's and forming throughout the following twenty-five years, however, teams have developed ways of soaking pressure from high possession-reliant teams to execute counterattacks that can penetrate openings in the exposed back-line. Starting with Pep Guardiola's Barcelona in the late 00's, teams that possess the ball for sixty percent or even higher amounts of time to dominate the opponent have emerged. This makes it interesting for our analysis, as today's best teams are able to execute a mix of both styles depending on the situation. 
+
+## Analysis Plan
+
+For this analysis, we will utilise data starting from the 2020-21 season up until the 2023-24 season. The data will be obtained from FBRef, which we mentioned before, Understat, and Opta, all of which were key data repositories in trailblazing sabermetrics for the sport. Like in the instance of the famous "wins above replacement" stat in baseball, where websites such as Baseball Reference and Fangraphs possess different equations to come out with a formula, both Understat and OPTA have their own equations as well. We should expect a slight difference on how non-penalty xG per shot quality is gauged across both sites. 
+
+To begin, we will conduct descriptive statistics such as means of possession, non-penalty shot quality across the league, as well as the shots taken per match. This will give us a baseline idea of what to expect with regards to setting our shot quality standards. Afterwards, we will conduct correlation tests between possession and non-penalty shots to obtain a general expectation of the trend that we can expect through further analysis of the data. We will proceed to run a linear model to quantify the relationship with more detail. We will then obtain a table indicating the top ten teams with the highest and lowest possession stats, as well as the highest and lowest scoring teams. Afterwards, we will visualise the relationship between possession and non-penalty xG per shot.
+
+![Mario Balotelli playing for Manchester City during the 2011-12 Premier League Season](Balotelli.png) 
+
+
+## Preparing Data
+
+For this project, a shared data loader function was implemented by our team to generate the appropriate datasets for analysis. This function ensures that our team utilised the same data throughout the project to make it as consistent as possible. The loader handles the appropriate labels for each team as well. 
+
+
+### Code for Data Loader Function
+
+```{r}
+# =====================================================================
+# Team 7 — xG project: SHARED DATA LOADER
+# Everyone pastes this SAME code at the top of their individual report.
+# Do not change it on your own: propose changes to the team first.
+# Seasons: 2020/21–2023/24 (season_end_year 2021–2024).
+# =====================================================================
+
+library(dplyr)
+library(readr)
+library(tidyr)
+library(stringr)
+
+SEASONS  <- 2021:2024                 # season_end_year (2021 = 2020/21)
+DATA_DIR <- "data"                    # local cache folder (add to .gitignore)
+dir.create(DATA_DIR, showWarnings = FALSE)
+REL <- "https://github.com/JaseZiv/worldfootballR_data/releases/download/"
+
+# Download each file once, then read it from the local cache
+get_rds <- function(path) {
+  local <- file.path(DATA_DIR, basename(path))
+  if (!file.exists(local)) {
+    download.file(paste0(REL, path), local, mode = "wb", quiet = TRUE)
+  }
+  readRDS(local)
+}
+
+# ---- Team-name crosswalk: everything uses FBref spelling ------------
+fix_team <- function(x) {
+  recode(x,
+         "Manchester United"       = "Manchester Utd",
+         "Newcastle United"        = "Newcastle Utd",
+         "Wolverhampton Wanderers" = "Wolves",
+         "Nottingham Forest"       = "Nott'ham Forest",
+         "Leicester"               = "Leicester City",
+         "Leeds"                   = "Leeds United",
+         "Sheffield United"        = "Sheffield Utd",
+         "Luton"                   = "Luton Town",
+         "West Bromwich Albion"    = "West Brom",
+         "Norwich"                 = "Norwich City",
+         "Ipswich"                 = "Ipswich Town"
+  )
+}
+
+# ---- 1. Understat shots (one row per shot) ---------------------------
+# h_a is blank for 2022/23–2023/24; home_away holds it there, so combine.
+# Own goals: h_a is the own-goal scorer's side, so credit the other team.
+shots_us <- get_rds("understat_shots/EPL_shot_data.rds") |>
+  mutate(season_end_year = as.integer(season) + 1L) |>
+  filter(season_end_year %in% SEASONS) |>
+  mutate(
+    side        = coalesce(h_a, home_away),
+    home_team   = fix_team(home_team),
+    away_team   = fix_team(away_team),
+    team        = if_else(side == "h", home_team, away_team),
+    opponent    = if_else(side == "h", away_team, home_team),
+    is_penalty  = situation == "Penalty",
+    is_goal     = result == "Goal",
+    is_own_goal = result == "OwnGoal",
+    goal_for    = case_when(is_goal ~ team, is_own_goal ~ opponent),
+    minute      = as.numeric(minute),
+    xG          = as.numeric(xG),
+    match_id    = as.integer(match_id)
+  ) |>
+  select(season_end_year, match_id, date, home_team, away_team, side,
+         team, opponent, minute, player, result, is_goal, is_own_goal,
+         goal_for, is_penalty, situation, lastAction, shotType, X, Y, xG)
+
+# ---- 2. FBref shots (one row per shot; has post-shot xG) -------------
+# PSxG exists only for on-target shots. Penalties: "(pen)" in Player.
+shots_fb <- get_rds("fb_match_shooting/ENG_M_1st_match_shooting.rds") |>
+  filter(Season_End_Year %in% SEASONS) |>
+  transmute(
+    season_end_year = as.integer(Season_End_Year),
+    match_url  = MatchURL, date = Date, team = Squad, home_away = Home_Away,
+    half       = Match_Half, minute = Minute, player = Player,
+    is_penalty = str_detect(Player, fixed("(pen)")),
+    outcome    = Outcome,
+    xg         = suppressWarnings(as.numeric(xG)),
+    psxg       = suppressWarnings(as.numeric(PSxG)),
+    distance   = suppressWarnings(as.numeric(Distance)),
+    body_part  = `Body Part`, sca1 = Event_SCA_1, sca2 = Event_SCA_2
+  )
+
+# ---- 3. Match results (one row per match) ----------------------------
+results <- get_rds("match_results/ENG_match_results.rds") |>
+  filter(Competition_Name == "Premier League", Season_End_Year %in% SEASONS) |>
+  transmute(season_end_year = as.integer(Season_End_Year), date = Date,
+            home_team = Home, away_team = Away,
+            home_goals = HomeGoals, away_goals = AwayGoals,
+            home_xg = Home_xG, away_xg = Away_xG)
+
+# ---- 4. Team-season table (one row per team per season) --------------
+# "_for" = the team's own numbers; "_against" = its opponents' numbers.
+team_file <- function(name) {
+  get_rds(paste0("fb_big5_advanced_season_stats/", name, ".rds")) |>
+    filter(Comp == "Premier League", Season_End_Year %in% SEASONS) |>
+    mutate(season_end_year = as.integer(Season_End_Year), team = Squad)
+}
+
+for_against <- function(df, cols) {
+  df |>
+    select(season_end_year, team, Team_or_Opponent, all_of(cols)) |>
+    pivot_wider(names_from = Team_or_Opponent, values_from = all_of(cols),
+                names_glue = "{.value}_{ifelse(Team_or_Opponent == 'team', 'for', 'against')}")
+}
+
+std <- team_file("big5_team_standard") |>
+  filter(Team_or_Opponent == "team") |>
+  transmute(season_end_year, team, matches = MP_Playing, possession = Poss)
+
+shoot <- team_file("big5_team_shooting") |>
+  rename(shots = Sh_Standard, npxg = npxG_Expected,
+         npxg_per_shot = npxG_per_Sh_Expected, shot_dist = Dist_Standard) |>
+  for_against(c("shots", "npxg", "npxg_per_shot", "shot_dist"))
+
+keep <- team_file("big5_team_keepers_adv") |>
+  rename(psxg = PSxG_Expected) |>
+  for_against("psxg") |>
+  # keepers file: "team" row = PSxG the team FACED, "opponent" row = PSxG it CREATED
+  rename(psxg_created = psxg_against, psxg_faced = psxg_for)
+
+def <- team_file("big5_team_defense") |>
+  filter(Team_or_Opponent == "team") |>
+  transmute(season_end_year, team,
+            tackles = Tkl_Tackles, tackles_att3rd = `Att 3rd_Tackles`,
+            att3rd_tackle_share = tackles_att3rd / tackles)
+
+poss <- team_file("big5_team_possession") |>
+  rename(box_touches = `Att Pen_Touches`) |>
+  for_against("box_touches")
+
+team_season <- std |>
+  left_join(shoot, by = c("season_end_year", "team")) |>
+  left_join(keep,  by = c("season_end_year", "team")) |>
+  left_join(def,   by = c("season_end_year", "team")) |>
+  left_join(poss,  by = c("season_end_year", "team"))
+
+stopifnot(
+  nrow(team_season) == 20 * length(SEASONS),
+  all(team_season$matches == 38),
+  !anyNA(shots_us$team),
+  all(unique(shots_us$team) %in% team_season$team)   # crosswalk complete
+)
+
+message("Shared data loaded: ", nrow(shots_us), " Understat shots, ",
+        nrow(shots_fb), " FBref shots, ", nrow(team_season), " team-seasons.")
+
+# Reshape match results into team-match rows 
+team_matches <- bind_rows(
+  results |> transmute(season_end_year, team = home_team, gf = home_goals, ga = away_goals),
+  results |> transmute(season_end_year, team = away_team, gf = away_goals, ga = home_goals)
+) |>
+  mutate(
+    pts = case_when(
+      gf > ga  ~ 3L,
+      gf == ga ~ 1L,
+      TRUE     ~ 0L
+    )
+  )
+
+# Aggregate by season & team position
+standings_df <- team_matches |>
+  group_by(season_end_year, team) |>
+  summarise(
+    pts = sum(pts, na.rm = TRUE),
+    gd  = sum(gf - ga, na.rm = TRUE),
+    gf  = sum(gf, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(season_end_year, desc(pts), desc(gd), desc(gf)) |>
+  group_by(season_end_year) |>
+  mutate(league_pos = row_number()) |>
+  ungroup()
+```
+
+
+Now that we have our initial data loaded, we will create separate data frames so that we don't manipulate our data that is shared across the other questions. The following functions will give us two dataframes. The first one lists the average quality of non-penalty shots taken by each team per season (npxg_us_summary), and we will conduct a left_join command to attach it to team_season, which contains general data about each team across our seasons of interest. Finally, we will conduct a verification that the data were joined successfully.
+
+
+```{r}
+# Aggregate non-penalty xG per shot by team and respective season
+npxg_us_summary <- shots_us |>
+  filter(!is_penalty) |>
+  group_by(season_end_year, team) |>
+  summarise(
+    npxg_per_shot_us = mean(xG, na.rm = TRUE),
+    non_pen_shots_us = n(),
+    .groups = "drop"
+  )
+
+# Join to team_season (creates the 80-row SQ1 dataset)
+sq1_df <- team_season |>
+  select(
+    season_end_year,
+    team,
+    possession,
+    npxg_per_shot_opta = npxg_per_shot_for,
+    shot_dist_for
+  ) |>
+  left_join(npxg_us_summary, by = c("season_end_year", "team"))
+
+# Verify 80 rows and zero NAs
+stopifnot(nrow(sq1_df) == 80, !anyNA(sq1_df$npxg_per_shot_us))
+
+```
+
+![Alan Shearer, record holder for the most goals in Premier League history, playing for Newcastle United](Shearer.png)
+
+## Analysis
+
+### Baseline Descriptive Statistics 
+
+```{r}
+league_summary_by_season <- sq1_df |>
+  left_join(
+    select(team_season, season_end_year, team, matches),
+    by = c("season_end_year", "team")
+  ) |>
+  mutate(
+    season                  = paste0(season_end_year - 1, "/", substr(season_end_year, 3, 4)),
+    non_pen_shots_per_match = non_pen_shots_us / matches
+  ) |>
+  group_by(season) |>
+  summarise(
+    avg_possession         = mean(possession, na.rm = TRUE),
+    avg_shots_per_match_us = mean(non_pen_shots_per_match, na.rm = TRUE),
+    avg_npxg_per_shot_us   = weighted.mean(npxg_per_shot_us, w = non_pen_shots_us, na.rm = TRUE),
+    avg_npxg_per_shot_opta = mean(npxg_per_shot_opta, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(league_summary_by_season)
+
+```
+We will also conduct a tibble that summarises the overall means for the league across the seasons in the dataset.
+
+
+```{r}
+league_summary_overall <- sq1_df |>
+  left_join(
+    select(team_season, season_end_year, team, matches, shots_for),
+    by = c("season_end_year", "team")
+  ) |>
+  mutate(
+    non_pen_shots_per_match = non_pen_shots_us / matches,
+    total_shots_per_match   = shots_for / matches
+  ) |>
+  summarise(
+    period                  = "All 4 Seasons (2020/21–2023/24)",
+    team_seasons            = n(),
+    avg_possession          = mean(possession, na.rm = TRUE),
+    avg_nonpen_shots_match  = mean(non_pen_shots_per_match, na.rm = TRUE),
+    avg_total_shots_match   = mean(total_shots_per_match, na.rm = TRUE),
+    avg_npxg_per_shot_us    = weighted.mean(npxg_per_shot_us, w = non_pen_shots_us, na.rm = TRUE),
+    avg_npxg_per_shot_opta  = mean(npxg_per_shot_opta, na.rm = TRUE),
+  )
+
+print(league_summary_overall)
+```
+
+Our variable of interst, average non-penalty xG score per shot quality, hovers between 0.100-0.110 across all seasons for both Understat and Opta equations, with the highest being in the 2023-24 season. Average shots per match league-wide across the dataset came out as 12.7. We can see that as a whole, our variable of interest yields a low likelihood of an expected goal. This can be explained as most average shots in a match can be taken poorly, not even be on target, or defended against successfully. The difference lays in the margins. 
+
+### Correlation Tests
+
+As detailed in our plan, we will proceed with initial correlation tests. Our first correlation will tell us the relationship between our variables of interest. The second one will be another verification to make sure that the data from Understat and OPTA match for the most part. 
+
+```{r}
+# Check correlation between possession and Understat npxG per shot
+cor.test(sq1_df$possession, sq1_df$npxg_per_shot_us)
+
+# Cross-check Understat vs. Opta npxG per shot
+cor.test(sq1_df$npxg_per_shot_us, sq1_df$npxg_per_shot_opta)
+```
+
+As we can see, our initial correlation test between our predictor and outcome variables yields a rounded estimate of 0.415. As for the matching between our data sources, the correlation test yielded a result of 0.927. At a glance, we can identify a moderate correlation between possession and xG generation. We can also rest assured that our data are for the most part consistent across Understat and Opta.
+
+### Linear Model 
+
+Our model will have the possession stat as the predictor, with npxG per shot (from both Understat and Opta's respective data) being the outcome variable.
+
+```{r}
+# Linear regressions: npxG per shot ~ average possession (%)
+model_us   <- lm(npxg_per_shot_us ~ possession, data = sq1_df)
+model_opta <- lm(npxg_per_shot_opta ~ possession, data = sq1_df)
+
+# Standard R regression output (slope, p-value, R-squared)
+summary(model_us)
+summary(model_opta)
+
+anova(model_us)
+summary(model_opta)
+```
+
+These initial findings indicate that possession is a weak predictor for higher npxG quality per shot. From these outputs, along with the correlation tests we conducted earlier, we can point towards the "correlation does not imply causation" adage often seen in statistics. It has to be taken into account, however, that the coefficient adds up to higher non-penalty xG scores that match average scores for the league-wide metrics of the variable. As it reaches sixty percent possession, the score begins to resemble the non-penalty xG score of elite teams like Manchester City or Arsenal.
+
+
+```{r}
+
+new_data <- data.frame(possession = c(Low = 45, Average = 50, High = 60))
+list("Predicted npxG per Shot Underscore Model" = predict(model_us, newdata = new_data)) 
+
+new_data2 <- data.frame(possession = c(Low = 45, Average = 50, High = 60))
+list("Predicted npxG per Opta Model" = predict(model_opta, newdata = new_data)) 
+
+```
+### Initial Tables
+
+Now, for our tables, we will compare the teams with highest possession, their respective npxG per shot, and the distance from where they took their shot against those which posted the lowest possession in the dataset.
+
+```{r}
+top10_high_poss <- sq1_df |>
+  slice_max(order_by = possession, n = 10) |>
+  mutate(
+    season = paste0(season_end_year - 1, "/", substr(season_end_year, 3, 4)),
+    rank   = row_number()
+  ) |>
+  select(
+    rank,
+    team,
+    season,
+    possession,
+    npxg_per_shot_us,
+    npxg_per_shot_opta,
+    avg_shot_dist = shot_dist_for
+  )
+  
+top10_low_poss <- sq1_df |>
+  slice_min(order_by = possession, n = 10) |>
+  mutate(
+    season = paste0(season_end_year - 1, "/", substr(season_end_year, 3, 4)),
+    rank   = row_number()
+  ) |>
+  select(
+    rank,
+    team,
+    season,
+    possession,
+    npxg_per_shot_us,
+    npxg_per_shot_opta,
+    avg_shot_dist = shot_dist_for
+  )
+
+library(gt)
+
+# Helper function to format both tables identically
+format_poss_table <- function(df, table_title, table_subtitle) {
+  df |>
+    gt() |>
+    tab_header(
+      title = md(paste0("**", table_title, "**")),
+      subtitle = table_subtitle
+    ) |>
+    cols_label(
+      rank               = "Rank",
+      team               = "Team",
+      season             = "Season",
+      possession         = "Possession (%)",
+      npxg_per_shot_us   = "Understat npxG/Sh",
+      npxg_per_shot_opta = "Opta npxG/Sh",
+      avg_shot_dist      = "Avg Shot Dist (yds)"
+    ) |>
+    fmt_number(columns = possession, decimals = 1) |>
+    fmt_number(columns = c(npxg_per_shot_us, npxg_per_shot_opta), decimals = 3) |>
+    fmt_number(columns = avg_shot_dist, decimals = 1) |>
+    cols_align(align = "center", columns = c(rank, season)) |>
+    tab_source_note(source_note = "Data: FBref / Opta & Understat (2020/21–2023/24 Premier League)") |>
+    opt_row_striping()
+}
+
+# Render 
+tbl_high <- format_poss_table(
+  top10_high_poss,
+  "Top 10 Highest-Possession Premier League Team-Seasons",
+  "2020/21–2023/24 | Ranked by average ball possession percentage"
+)
+
+tbl_low <- format_poss_table(
+  top10_low_poss,
+  "Top 10 Lowest-Possession Premier League Team-Seasons",
+  "2020/21–2023/24 | Ranked by average ball possession percentage"
+)
+
+# Combine the two tibbles and add a group label
+combined_poss_df <- bind_rows(
+  top10_high_poss |> mutate(group = "Top 10 Highest-Possession Team-Seasons"),
+  top10_low_poss  |> mutate(group = "Top 10 Lowest-Possession Team-Seasons")
+)
+
+# Helper to format ordinal positions (1 -> "1st", 2 -> "2nd", etc.)
+format_ordinal <- function(x) {
+  suffix <- case_when(
+    x %% 100 %in% c(11, 12, 13) ~ "th",
+    x %% 10 == 1 ~ "st",
+    x %% 10 == 2 ~ "nd",
+    x %% 10 == 3 ~ "rd",
+    TRUE ~ "th"
+  )
+  paste0(x, suffix)
+}
+
+# Add league_pos to sq1_df
+sq1_with_pos <- sq1_df |>
+  left_join(select(standings_df, season_end_year, team, league_pos),
+            by = c("season_end_year", "team"))
+
+# Rebuild Top 10 Highest and Lowest Possession tibbles with league finish
+top10_high_pos <- sq1_with_pos |>
+  slice_max(order_by = possession, n = 10) |>
+  mutate(
+    group  = "Top 10 Highest-Possession Team-Seasons",
+    rank   = row_number(),
+    season = paste0(season_end_year - 1, "/", substr(season_end_year, 3, 4)),
+    finish = format_ordinal(league_pos)
+  ) |>
+  select(group, rank, team, season, finish, possession, npxg_per_shot_us, npxg_per_shot_opta, avg_shot_dist = shot_dist_for)
+
+top10_low_pos <- sq1_with_pos |>
+  slice_min(order_by = possession, n = 10) |>
+  mutate(
+    group  = "Top 10 Lowest-Possession Team-Seasons",
+    rank   = row_number(),
+    season = paste0(season_end_year - 1, "/", substr(season_end_year, 3, 4)),
+    finish = format_ordinal(league_pos)
+  ) |>
+  select(group, rank, team, season, finish, possession, npxg_per_shot_us, npxg_per_shot_opta, avg_shot_dist = shot_dist_for)
+
+# Render combined gt table
+combined_poss_tbl <- bind_rows(top10_high_pos, top10_low_pos) |>
+  gt(groupname_col = "group") |>
+  tab_header(
+    title = md("**Premier League Possession Extremes, Shot Quality & League Finish**"),
+    subtitle = "Top 10 highest vs. lowest average possession team-seasons (2020/21–2023/24)"
+  ) |>
+  cols_label(
+    rank               = "Rank",
+    team               = "Team",
+    season             = "Season",
+    finish             = "Finish",
+    possession         = "Possession (%)",
+    npxg_per_shot_us   = "Understat npxG/Sh",
+    npxg_per_shot_opta = "Opta npxG/Sh",
+    avg_shot_dist      = "Avg Shot Dist (yds)"
+  ) |>
+  fmt_number(columns = possession, decimals = 1) |>
+  fmt_number(columns = c(npxg_per_shot_us, npxg_per_shot_opta), decimals = 3) |>
+  fmt_number(columns = avg_shot_dist, decimals = 1) |>
+  cols_align(align = "center", columns = c(rank, season, finish)) |>
+  tab_style(
+    style = list(
+      cell_fill(color = "#eef2f7"),
+      cell_text(weight = "bold")
+    ),
+    locations = cells_row_groups()
+  ) |>
+  tab_source_note(
+    source_note = "Data: FBref / Opta & Understat (2020/21–2023/24 Premier League)"
+  ) |>
+  opt_row_striping()
+
+combined_poss_tbl
+
+```
+
+Now that we have our table, we will conduct a quick calculation of the league-wide season averages for npxG per season.
+
+
+```{r}
+league_avg_by_season <- sq1_df |>
+  group_by(season_end_year) |>
+  summarise(
+    season_mean_us        = mean(npxg_per_shot_us, na.rm = TRUE),
+    season_weighted_us    = weighted.mean(npxg_per_shot_us, w = non_pen_shots_us, na.rm = TRUE),
+    season_mean_opta      = mean(npxg_per_shot_opta, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(league_avg_by_season)
+
+```
+
+
+Unsurprisingly, Manchester City takes the top four spots for each season in the dataset. The team at the time was coached by Pep Guardiola, who is known for trailblazing the high possession approach we described during the "Defining Terms" section of this analysis when he was the manager at FC Barcelona during its most winning phase from the years 2008-12. All the teams listed in the Highest Possession list finished in the top 5 for the respective season. No team fell below 60% possession. 
+
+As for teams posting the lowest possession per season, all placed in the lower half of the league positions, with six placing in the lowest quartile. By and large, they all perform lower on the npxG score compared to highest-possession teams, except Bournemouth in 2022-23 and Nottingham Forest in 2023-24. For Opta's algorithm, however, Chelsea posted a season average stat in both 2020-21 and 2021-22. 
+
+### Data Visualisation
+
+For our initial visualisation, we will create a graph that shows our fitted least squares line with the residuals from each season. This will give us a bird's eye view of how possession and the xG outcome plays out across seasons. 
+
+```{r}
+library(ggplot2)
+library(ggrepel) 
+
+ggplot(sq1_df, aes(x = possession, y = npxg_per_shot_us)) +
+  geom_point(aes(color = factor(season_end_year)), alpha = 0.8, size = 2.5) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", linewidth = 0.8) +
+  labs(
+    title = "Premier League: Average Possession vs. Non-Penalty xG per Shot",
+    subtitle = "2020/21–2023/24 (n = 80 team-seasons; Understat shot data)",
+    x = "Average Possession (%)",
+    y = "Mean Non-Penalty xG per Shot (npxG/Sh)",
+    color = "Season End Year"
+  ) +
+  theme_minimal()
+```
+
+As we can see, there is a lot of noise to disperse from this initial visualisation. Most data points fall a little outside the regression line's confidence band. This points towards possession being less than an optimal indicator of the ability to score goals. In 2024, at the time head manager for Serie A side Napoli Antonio Conte expressed this quote about his team:
+
+*“It’s important to have a bit of everything. Having possession with horizontal passes becomes a bit like keeping the ball for its own sake and that doesn’t interest me. We try to have possession with the objective of attacking the opposition goal, so inevitably we can make a vertical pass, it gets intercepted and we lose the ball, but the objective must always be trying to score goals.”*^3^
+
+In this quote, Conte describes his preference for vertical passing when his team has the ball. He acknowledges the risk of losing the ball and leaving his team shape open for a counterattack, but he ultimately voices his preference for using the ball in a more direct manner when holding possession. He describes a perceived pointlessness over "keeping the ball for its own sake". Further questions in our team analysis will tackle this notion of how chances form depending on the type of pass. For now, we will break down our initial visualisation into more specific graphs across each season.
+
+```{r}
+ggplot(sq1_df, aes(x = possession, y = npxg_per_shot_us)) +
+  geom_point(color = "#1f78b4", alpha = 0.8, size = 2) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", linewidth = 0.7) +
+  geom_text_repel(
+    aes(label = team),
+    size = 2.6,
+    box.padding = 0.25,
+    max.overlaps = Inf
+  ) +
+  facet_wrap(~ season_end_year, ncol = 2) +
+  labs(
+    title = "Premier League: Average Possession vs. Non-Penalty xG per Shot by Season",
+    subtitle = "All 20 teams labeled per season (2020/21–2023/24)",
+    x = "Average Possession (%)",
+    y = "Mean Non-Penalty xG per Shot (npxG/Sh)"
+  ) +
+  theme_minimal()
+```
+
+In the following graph, we can begin to see how trends differ across seasons. The ordinary least squares lines are able to identify clearer trends so that data points are falling inside the lines' confidence bands. We can also see how npxG varies from season to season, and how the higher performing teams are usually at the top end of the confidence band. We still have some outliers, but to a much lesser degree than our prior graph. Overall, this might be a better fit for our data, as results from season to season might change due to evolving tactics in the game.
+
+## Limitations
+
+The following analysis is meant to shine a light on the current trends of the variable of interest with ball possession as the predictor variable. There are issues when isolating predictors in a model, especially in this instance, where the predictor turns out to be a weak indicator of the outcome. As other predictors are seen by the group analysis, there might also be likelihood of multicolinearity between possession and other predictor variables. 
+
+![Arsenal and Manchester City facing each other, April 2026](Arsenal.png)
+
+## Conclusion and Contribution to Overall Project
+
+At post-match conferences with managers, it is commonplace to hear how important it is for certain teams to hold possession. Possessing the ball leads not only to the creation of chances to score, but also serves as a defensive strategy to take the ball out of the opponent's feet. It also allows for keeping an organised shape ready for defensive measures in the instance of losing possession. It is an element of the game that allows for control of the game, but it doesn't lead directly to goals. 
+
+During this analysis, we found that possession is a weak predictor of non-penalty xG quality per shot. Essentially, it minimally increases the chances of a good shot by allowing the team to create chances that lead to good shots by allowing the team to hold the ball around the fifteen to twenty yards distance from the opponent's goal. Elite team such as Arsenal or Manchester City specialise at holding the ball to eventually overwhelm the opponent. Their players are on average more expensive than those on other teams, so it is expected that high possession teams correlate well with higher non-penalty xG quality per shot on average. 
+
+The group version of the larger project analysing expected goals will include the following graph from our analysis:
+```{r}
+ggplot(sq1_df, aes(x = possession, y = npxg_per_shot_us)) +
+  geom_point(color = "#1f78b4", alpha = 0.8, size = 2) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", linewidth = 0.7) +
+  geom_text_repel(
+    aes(label = team),
+    size = 2.6,
+    box.padding = 0.25,
+    max.overlaps = Inf
+  ) +
+  facet_wrap(~ season_end_year, ncol = 2) +
+  labs(
+    title = "Premier League: Average Possession vs. Non-Penalty xG per Shot by Season",
+    subtitle = "All 20 teams labeled per season (2020/21–2023/24)",
+    x = "Average Possession (%)",
+    y = "Mean Non-Penalty xG per Shot (npxG/Sh)"
+  ) +
+  theme_minimal()
+```
+
+## Sources
+
+1. Galeano, E., & Fried, M. (2018). *Football in sun and shadow.* Penguin Books.
+2. *xG explained.* (n.d.). FBref.Com. Retrieved December 17, 2026, from https://fbref.com/en/expected-goals-model-explained/
+3. Campanale, S. (2024, October 26). *Conte: ‘Possession for its own sake’ not what Napoli want.* Football Italia. https://football-italia.net/conte-possession-own-sake-not-what-napoli-want/
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+Google Gemini was utilized for de-bugging of code in analysis and for suggestions to make the resulting tables more visually pleasing. No generative AI was utilized in interpretation of results, research, nor in any non-code related text.
+
+:::
+
